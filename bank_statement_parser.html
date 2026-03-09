@@ -9,6 +9,22 @@
     h1 { margin-bottom: 8px; }
     .hint { margin: 0 0 16px; color: #475569; }
     textarea { width: 100%; min-height: 220px; font-family: monospace; padding: 10px; border: 1px solid #cbd5e1; border-radius: 8px; }
+    .drop-zone {
+      margin-bottom: 12px;
+      padding: 16px;
+      border: 2px dashed #94a3b8;
+      border-radius: 10px;
+      background: #eef2ff;
+      color: #1e3a8a;
+      text-align: center;
+      transition: background 0.2s, border-color 0.2s;
+    }
+    .drop-zone.drag-over {
+      border-color: #2563eb;
+      background: #dbeafe;
+    }
+    .drop-zone input[type="file"] { display: none; }
+    .drop-zone button { margin-top: 10px; }
     .actions { margin-top: 12px; display: flex; gap: 8px; flex-wrap: wrap; }
     button { padding: 10px 14px; border: none; border-radius: 8px; background: #2563eb; color: #fff; cursor: pointer; }
     button.secondary { background: #334155; }
@@ -18,7 +34,13 @@
 </head>
 <body>
   <h1>Bank Statement to CSV (India)</h1>
-  <p class="hint">Paste statement text (header + transaction rows). The tool normalizes Debit/Credit/Balance and outputs CSV for Excel.</p>
+  <p class="hint">Paste statement text (header + transaction rows), or drag-and-drop a text file. The tool normalizes Debit/Credit/Balance and outputs CSV for Excel.</p>
+
+  <div id="dropZone" class="drop-zone">
+    <div>Drag & drop statement text file here (.txt, .csv), or click to upload.</div>
+    <button id="pickFileBtn" type="button" class="secondary">Choose File</button>
+    <input id="fileInput" type="file" accept=".txt,.csv,text/plain,text/csv" />
+  </div>
 
   <textarea id="input" placeholder="Paste statement text here..."></textarea>
 
@@ -35,6 +57,9 @@
     const outputEl = document.getElementById('output');
     const metaEl = document.getElementById('meta');
     const downloadBtn = document.getElementById('downloadBtn');
+    const dropZone = document.getElementById('dropZone');
+    const fileInput = document.getElementById('fileInput');
+    const pickFileBtn = document.getElementById('pickFileBtn');
 
     let latestCsv = '';
 
@@ -160,6 +185,47 @@
         count: transactions.length
       };
     }
+
+    function loadFile(file) {
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        inputEl.value = String(reader.result || '');
+        metaEl.textContent = `Loaded file: ${file.name}`;
+      };
+      reader.onerror = () => {
+        metaEl.textContent = 'Unable to read file. Please upload a plain text or CSV file.';
+      };
+      reader.readAsText(file);
+    }
+
+    pickFileBtn.addEventListener('click', () => fileInput.click());
+    fileInput.addEventListener('change', (e) => {
+      const [file] = e.target.files || [];
+      loadFile(file);
+      fileInput.value = '';
+    });
+
+    ['dragenter', 'dragover'].forEach(evt => {
+      dropZone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        dropZone.classList.add('drag-over');
+      });
+    });
+
+    ['dragleave', 'drop'].forEach(evt => {
+      dropZone.addEventListener(evt, (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        dropZone.classList.remove('drag-over');
+      });
+    });
+
+    dropZone.addEventListener('drop', (e) => {
+      const [file] = e.dataTransfer.files || [];
+      loadFile(file);
+    });
 
     document.getElementById('parseBtn').addEventListener('click', () => {
       const text = inputEl.value.trim();
