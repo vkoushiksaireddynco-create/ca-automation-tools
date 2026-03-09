@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Indian Bank Statement Parser</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 24px; background: #f8fafc; color: #0f172a; }
+    h1 { margin-bottom: 8px; }
+    .hint { margin: 0 0 16px; color: #475569; }
+    textarea { width: 100%; min-height: 220px; font-family: monospace; padding: 10px; border: 1px solid #cbd5e1; border-radius: 8px; }
+    .actions { margin-top: 12px; display: flex; gap: 8px; flex-wrap: wrap; }
+    button { padding: 10px 14px; border: none; border-radius: 8px; background: #2563eb; color: #fff; cursor: pointer; }
+    button.secondary { background: #334155; }
+    pre { margin-top: 16px; background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 8px; overflow: auto; }
+    .meta { margin-top: 12px; color: #1e293b; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <h1>Bank Statement to CSV (India)</h1>
+  <p class="hint">Paste statement text (header + transaction rows). The tool normalizes Debit/Credit/Balance and outputs CSV for Excel.</p>
+
+  <textarea id="input" placeholder="Paste statement text here..."></textarea>
+
+  <div class="actions">
+    <button id="parseBtn">Parse & Generate CSV</button>
+    <button id="downloadBtn" class="secondary" disabled>Download CSV</button>
+  </div>
+
+  <div id="meta" class="meta"></div>
+  <pre id="output">CSV output will appear here...</pre>
+
+  <script>
+    const inputEl = document.getElementById('input');
+    const outputEl = document.getElementById('output');
+    const metaEl = document.getElementById('meta');
+    const downloadBtn = document.getElementById('downloadBtn');
+
+    let latestCsv = '';
+
+    const dateRegex = /(\b\d{2}[\/-]\d{2}[\/-]\d{2,4}\b|\b\d{4}[\/-]\d{2}[\/-]\d{2}\b|\b\d{1,2}\s+[A-Za-z]{3,9}\s+\d{2,4}\b)/;
+
+    function normalizeDate(s) {
+      const t = s.trim();
+      const months = { jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,oct:10,nov:11,dec:12 };
+
+      if (/^\d{4}[\/-]\d{2}[\/-]\d{2}$/.test(t)) return t.replace(/\//g, '-');
+      if (/^\d{2}[\/-]\d{2}[\/-]\d{2,4}$/.test(t)) {
+        const [d,m,y] = t.split(/[\/-]/);
+        const yyyy = y.length === 2 ? `20${y}` : y;
+        return `${yyyy}-${m.padStart(2,'0')}-${d.padStart(2,'0')}`;
+      }
+      const m = t.match(/^(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{2,4})$/);
+      if (m) {
+        const day = m[1].padStart(2, '0');
+        const mon = months[m[2].slice(0,3).toLowerCase()];
+        const year = m[3].length === 2 ? `20${m[3]}` : m[3];
+        if (mon) return `${year}-${String(mon).padStart(2,'0')}-${day}`;
+      }
+      return t;
+    }
+
+    function toAmount(raw) {
+      if (!raw) return null;
+      const s = raw.replace(/,/g, '').replace(/\s+/g, '').trim();
+      if (!s) return null;
+      const neg = /^\(.*\)$/.test(s) || /-$/.test(s);
+      const cleaned = s.replace(/[()]/g, '').replace(/[+-]/g, '');
+      const n = Number(cleaned);
+      if (Number.isNaN(n)) return null;
+      return neg || s.startsWith('-') ? -n : n;
+    }
+
+    function fmt(num) {
+      if (num == null) return '';
+      return Number(num).toFixed(2);
+    }
+
+    function csvEscape(v) {
+      const s = String(v ?? '');
+      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    }
+
+    function parseStatement(text) {
+      const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      const transactions = [];
+      let openingBalance = '';
+      let closingBalance = '';
+
+      const openMatch = text.match(/opening\s+balance[^\d-]*([\d,]+(?:\.\d{1,2})?)/i);
+      if (openMatch) openingBalance = fmt(toAmount(openMatch[1]));
+      const closeMatch = text.match(/closing\s+balance[^\d-]*([\d,]+(?:\.\d{1,2})?)/i);
+      if (closeMatch) closingBalance = fmt(toAmount(closeMatch[1]));
+
+      const dataLines = lines.filter(l => dateRegex.test(l) && !/page\s+\d+/i.test(l));
+
+      for (const line of dataLines) {
+        const dateMatch = line.match(dateRegex);
+        if (!dateMatch) continue;
+
+        const date = normalizeDate(dateMatch[0]);
+        const rest = line.slice(dateMatch.index + dateMatch[0].length).trim();
+        const amountTokens = rest.match(/[+-]?\(?\d[\d,]*\.?\d{0,2}\)?-?/g) || [];
+
+        if (amountTokens.length === 0) continue;
+
+        let description = rest;
+        let debit = '';
+        let credit = '';
+        let balance = '';
+
+        const nums = amountTokens.map(toAmount).filter(v => v != null);
+
+        if (nums.length >= 3) {
+          description = rest.replace(new RegExp(`${amountTokens[0]}\\s*${amountTokens[1]}\\s*${amountTokens[2]}$`), '').trim();
+          debit = nums[0] > 0 ? fmt(nums[0]) : fmt(Math.abs(nums[0]));
+          credit = nums[1] > 0 ? fmt(nums[1]) : '';
+          if (nums[0] < 0) {
+            credit = fmt(Math.abs(nums[0]));
+            debit = '';
+          }
+          balance = fmt(Math.abs(nums[2]));
+        } else if (nums.length === 2) {
+          description = rest.replace(new RegExp(`${amountTokens[0]}\\s*${amountTokens[1]}$`), '').trim();
+          const amt = nums[0];
+          if (amt < 0) debit = fmt(Math.abs(amt)); else credit = fmt(amt);
+          balance = fmt(Math.abs(nums[1]));
+        } else {
+          description = rest.replace(new RegExp(`${amountTokens[0]}$`), '').trim();
+          const amt = nums[0];
+          if (amt < 0) debit = fmt(Math.abs(amt)); else credit = fmt(amt);
+        }
+
+        transactions.push({
+          Date: date,
+          Description: description || '(No narration found)',
+          Debit: debit,
+          Credit: credit,
+          Balance: balance
+        });
+      }
+
+      if (!closingBalance && transactions.length > 0) {
+        closingBalance = transactions[transactions.length - 1].Balance;
+      }
+
+      const rows = [['Date', 'Description', 'Debit', 'Credit', 'Balance']];
+      transactions.forEach(t => rows.push([t.Date, t.Description, t.Debit, t.Credit, t.Balance]));
+
+      if (openingBalance || closingBalance) {
+        rows.push([]);
+        rows.push(['Opening Balance', openingBalance, '', '', '']);
+        rows.push(['Closing Balance', closingBalance, '', '', '']);
+      }
+
+      return {
+        csv: rows.map(r => r.map(csvEscape).join(',')).join('\n'),
+        openingBalance,
+        closingBalance,
+        count: transactions.length
+      };
+    }
+
+    document.getElementById('parseBtn').addEventListener('click', () => {
+      const text = inputEl.value.trim();
+      if (!text) {
+        outputEl.textContent = 'Please paste bank statement text first.';
+        metaEl.textContent = '';
+        downloadBtn.disabled = true;
+        return;
+      }
+
+      const result = parseStatement(text);
+      latestCsv = result.csv;
+      outputEl.textContent = latestCsv;
+      metaEl.textContent = `Parsed ${result.count} transaction(s). Opening Balance: ${result.openingBalance || 'N/A'} | Closing Balance: ${result.closingBalance || 'N/A'}`;
+      downloadBtn.disabled = false;
+    });
+
+    downloadBtn.addEventListener('click', () => {
+      if (!latestCsv) return;
+      const blob = new Blob([latestCsv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'bank_transactions.csv';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    });
+  </script>
+</body>
+</html>
